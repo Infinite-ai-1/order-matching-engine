@@ -110,10 +110,10 @@ TEST(OrderPool, ExhaustionThenFreeReclaimsCapacity) {
     // E7: "Pool exhausted: New rejects CAPACITY; cancels must still succeed
     // (they only free)." Fixture uses a tiny 16-slot pool per the ledger.
     OrderPool pool(16);
-    ScopedHotPathGuard guard;
-
     std::vector<std::uint32_t> slots;
     slots.reserve(16);
+    ScopedHotPathGuard guard;
+
     for (int i = 0; i < 16; ++i) slots.push_back(pool.alloc());
     ASSERT_EQ(pool.alloc(), NIL);
 

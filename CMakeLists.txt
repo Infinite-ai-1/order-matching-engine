@@ -21,7 +21,7 @@ target_compile_options(ome_warnings INTERFACE -Wall -Wextra -Werror)
 # specifically at that point, not here -- forcing it on this INTERFACE
 # target would propagate to unit_tests, which needs exceptions for GTest.
 add_library(engine INTERFACE)
-target_include_directories(engine INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(engine INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
 target_compile_features(engine INTERFACE cxx_std_20)
 target_link_libraries(engine INTERFACE ome_warnings)
 

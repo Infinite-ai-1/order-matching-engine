@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 namespace ome {
@@ -32,7 +33,15 @@ public:
             head_cache_ = head_.load(std::memory_order_acquire);
             if (t - head_cache_ == N) return false;  // full: caller NACKs upstream
         }
-        buf_[t & (N - 1)] = v;
+        // memcpy, not `buf_[...] = v;`: a plain copy-assignment of a struct
+        // with tail padding (e.g. EngineEvent, 56 named bytes padded to 64
+        // for alignas(64)) is not guaranteed to touch those padding bytes,
+        // so the ring could otherwise retain stale content there. That
+        // breaks CLAUDE.md hard constraint #5 (byte-identical event tapes,
+        // verified by an FNV-1a hash of the raw bytes) the moment a
+        // consumer serializes what it read -- memcpy copies the full
+        // sizeof(T) unconditionally, padding included.
+        std::memcpy(&buf_[t & (N - 1)], &v, sizeof(T));
         tail_.store(t + 1, std::memory_order_release);
         return true;
     }
@@ -44,7 +53,7 @@ public:
             tail_cache_ = tail_.load(std::memory_order_acquire);
             if (h == tail_cache_) return false;  // empty
         }
-        out = buf_[h & (N - 1)];
+        std::memcpy(&out, &buf_[h & (N - 1)], sizeof(T));
         head_.store(h + 1, std::memory_order_release);
         return true;
     }

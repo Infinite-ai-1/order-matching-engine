@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 
 namespace ome {
 
@@ -113,15 +114,21 @@ void OrderBook::on_replace(const InboundMsg& m) noexcept {
 void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type,
                              std::uint32_t account, std::uint64_t client_ref,
                              std::uint64_t replaced_from) noexcept {
+    // id_b is documented as "client_ref echo" (EngineEvent), except when
+    // this call is the new-half of a replace, where E6 requires it to
+    // carry the old id instead -- every emit in this function (Reject
+    // included) uses the same rule, not just the success-path Ack.
+    const std::uint64_t id_b = (replaced_from == kNoReplace) ? client_ref : replaced_from;
+
     const Reason bad = validate(price, qty_total, type);
     if (bad != Reason::None) [[unlikely]] {
-        emit(Ev::Reject, side, bad, account, client_ref, replaced_from, price, qty_total);
+        emit(Ev::Reject, side, bad, account, client_ref, id_b, price, qty_total);
         return;
     }
 
     const std::uint32_t slot = pool_.alloc();
     if (slot == NIL) [[unlikely]] {
-        emit(Ev::Reject, side, Reason::Capacity, account, client_ref, replaced_from, price, qty_total);
+        emit(Ev::Reject, side, Reason::Capacity, account, client_ref, id_b, price, qty_total);
         return;
     }
 
@@ -173,8 +180,6 @@ void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type
         drain_check(contra, contra_kind, lvl_idx, lvl);
     }
 
-    const std::uint64_t ack_id_b = (replaced_from == kNoReplace) ? client_ref : replaced_from;
-
     // 2. Rest residual (limit) or expire it (market == IOC, E2/E8).
     if (taker.qty_open > 0) {
         if (type == OrdType::Limit) {
@@ -191,7 +196,7 @@ void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type
         pool_.free(slot);
     }
 
-    emit(Ev::Ack, side, Reason::None, account, taker_id, ack_id_b, price, qty_total);
+    emit(Ev::Ack, side, Reason::None, account, taker_id, id_b, price, qty_total);
 }
 
 void OrderBook::rest(std::uint32_t slot, BookSide& side, Side side_kind, std::uint32_t idx) noexcept {
@@ -311,7 +316,15 @@ Reason OrderBook::validate(Ticks price, Lots qty, OrdType type) const noexcept {
 
 void OrderBook::emit(Ev kind, Side side, Reason reason, std::uint32_t account, std::uint64_t id_a,
                       std::uint64_t id_b, Ticks price, Lots qty) noexcept {
-    EngineEvent ev{};
+    // Explicit zero-fill, not `EngineEvent ev{};`: alignas(64) pads the 56
+    // named bytes out to 64, and aggregate value-initialization zeroing
+    // that trailing padding is not something codegen reliably guarantees
+    // in practice across translation units -- and CLAUDE.md hard
+    // constraint #5 (byte-identical event tapes, verified by FNV-1a hash
+    // of the raw bytes) means stray padding content is a determinism bug,
+    // not a harmless don't-care.
+    EngineEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
     ev.seq = next_seq_++;
     ev.kind = kind;
     ev.side = side;
@@ -346,6 +359,25 @@ const PriceLevel& OrderBook::level_at(Side s, Ticks price) const noexcept {
 const Order* OrderBook::find(std::uint64_t id) const noexcept {
     if (!pool_.is_live(id)) return nullptr;
     return &pool_.at(static_cast<std::uint32_t>(id));
+}
+
+std::uint32_t OrderBook::level_head_slot(Side s, Ticks price) const noexcept {
+    const BookSide& side = (s == Side::Bid) ? bid_ : ask_;
+    return side.levels[level_index(side, price)].head;
+}
+
+std::uint32_t OrderBook::level_tail_slot(Side s, Ticks price) const noexcept {
+    const BookSide& side = (s == Side::Bid) ? bid_ : ask_;
+    return side.levels[level_index(side, price)].tail;
+}
+
+bool OrderBook::level_bit_set(Side s, Ticks price) const noexcept {
+    const BookSide& side = (s == Side::Bid) ? bid_ : ask_;
+    return bm_test(side, level_index(side, price));
+}
+
+bool OrderBook::bitmap_consistent(Side s) const noexcept {
+    return bitmap_internally_consistent(s == Side::Bid ? bid_ : ask_);
 }
 
 }  // namespace ome

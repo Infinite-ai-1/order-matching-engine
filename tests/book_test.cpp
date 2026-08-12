@@ -541,6 +541,19 @@ TEST_F(OrderBookTest, E9_ZeroQtyRejected) {
     EXPECT_FALSE(book_->best_price(Side::Bid).has_value());
 }
 
+// Regression: a rejected New's id_b must echo client_ref (EngineEvent's
+// documented "client_ref echo" convention), not leak the internal
+// kNoReplace sentinel process_new uses to distinguish a genuine New from
+// the new-half of a replace.
+TEST_F(OrderBookTest, RejectedNewEchoesClientRefNotInternalSentinel) {
+    ScopedHotPathGuard guard;
+    book_->on_msg(new_msg(/*client_ref=*/777, Side::Bid, OrdType::Limit, 100, 0, 1));
+    auto evs = drain();
+    ASSERT_EQ(evs.size(), 1u);
+    EXPECT_EQ(evs[0].kind, Ev::Reject);
+    EXPECT_EQ(evs[0].id_b, 777u);
+}
+
 TEST_F(OrderBookTest, E9_NegativeQtyRejected) {
     ScopedHotPathGuard guard;
     book_->on_msg(new_msg(1, Side::Bid, OrdType::Limit, 100, -5, 1));

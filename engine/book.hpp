@@ -71,6 +71,20 @@ public:
     Ticks tick_size() const noexcept { return tick_size_; }
     static constexpr std::uint32_t band_ticks() noexcept { return BAND_TICKS; }
 
+    // FIFO walk support for the invariant suite / oracle diffing: the head
+    // slot of a level (NIL if none), and a raw slot->Order lookup (the
+    // caller walks .next itself). Unlike find(), this does not require a
+    // live id -- the invariant checker walks by slot while a level is
+    // known to be occupied.
+    std::uint32_t level_head_slot(Side s, Ticks price) const noexcept;
+    std::uint32_t level_tail_slot(Side s, Ticks price) const noexcept;
+    const Order& order_at_slot(std::uint32_t slot) const noexcept { return pool_.at(slot); }
+
+    // Bitmap inspection for the invariant suite (CLAUDE.md: "bitmap bits
+    // exactly mirror level count != 0, all three tiers").
+    bool level_bit_set(Side s, Ticks price) const noexcept;
+    bool bitmap_consistent(Side s) const noexcept;
+
 private:
     // Shared by on_new and the cancel+new half of on_replace: runs the full
     // validate/match/rest-or-expire algorithm for a brand-new order.

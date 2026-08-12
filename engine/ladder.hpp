@@ -113,4 +113,42 @@ inline bool price_better(Side s, std::uint32_t a, std::uint32_t b) noexcept {
     return s == Side::Ask ? a < b : a > b;
 }
 
+// Test-only: is the l2 (leaf) occupancy bit set for `idx`? Used by the
+// invariant suite to check "bitmap mirrors level count != 0" without
+// walking the whole array. Not used on the hot path (bm_next_ask/bid never
+// need a single-bit test).
+inline bool bm_test(const BookSide& side, std::uint32_t idx) noexcept {
+    return ((side.bm.l2[idx >> 6] >> (idx & 63u)) & 1u) != 0;
+}
+
+// Test-only: walks every set bit across all three tiers (cost proportional
+// to occupied words, not BAND_TICKS) and confirms the cascade invariant
+// holds in both directions -- every set l0/l1 bit has a nonzero word below
+// it, and no l1/l2 word is nonzero without its bit set above. CLAUDE.md's
+// invariant suite item 5 ("bitmap bits exactly mirror level count != 0, all
+// three tiers"); this checks internal bitmap consistency, the caller pairs
+// it with per-touched-level count checks for the count-mirroring half.
+inline bool bitmap_internally_consistent(const BookSide& side) noexcept {
+    const LevelBitmap& bm = side.bm;
+    std::uint64_t l0 = bm.l0;
+    while (l0) {
+        const auto i1 = static_cast<std::uint32_t>(std::countr_zero(l0));
+        l0 &= l0 - 1;
+        if (bm.l1[i1] == 0) return false;
+        std::uint64_t l1w = bm.l1[i1];
+        while (l1w) {
+            const auto b1 = static_cast<std::uint32_t>(std::countr_zero(l1w));
+            l1w &= l1w - 1;
+            if (bm.l2[i1 * 64u + b1] == 0) return false;
+        }
+    }
+    for (std::uint32_t i1 = 0; i1 < 16; ++i1) {
+        if (bm.l1[i1] != 0 && ((bm.l0 >> i1) & 1u) == 0) return false;
+    }
+    for (std::uint32_t i2 = 0; i2 < 1024; ++i2) {
+        if (bm.l2[i2] != 0 && ((bm.l1[i2 >> 6] >> (i2 & 63u)) & 1u) == 0) return false;
+    }
+    return true;
+}
+
 }  // namespace ome

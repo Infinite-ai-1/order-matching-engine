@@ -1,6 +1,7 @@
 #include "spsc.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -88,6 +89,40 @@ TEST(SpscRing, WireSizedSlotIsCacheLineAligned) {
     using Ring = SpscRing<WireMsg, 1024>;
     EXPECT_EQ(alignof(Ring), 64u);
     EXPECT_EQ(sizeof(Ring) % 64u, 0u);
+}
+
+TEST(SpscRing, PropagatesPaddingBytesExactly) {
+    // Regression: a plain copy-assignment (`buf_[i] = v;` / `out = buf_[i];`)
+    // is not guaranteed to touch a struct's tail padding, so a value with
+    // deliberately non-zero padding could silently lose it in transit --
+    // this exact gap broke event-tape hash determinism (CLAUDE.md hard
+    // constraint #5) until try_push/try_pop switched to memcpy. Shaped
+    // like EngineEvent: named fields short of a 64-byte alignas(64)
+    // boundary, leaving real tail padding a compiler isn't obligated to
+    // touch on a member-wise assignment.
+    struct alignas(64) Padded {
+        std::uint64_t a;
+        std::uint8_t b;
+        // 55 bytes of tail padding follow, to reach 64.
+    };
+    static_assert(sizeof(Padded) == 64);
+
+    SpscRing<Padded, 4> ring;
+    ScopedHotPathGuard guard;
+
+    Padded in;
+    std::memset(&in, 0xAB, sizeof(in));  // mark every byte, including padding
+    in.a = 42;
+    in.b = 7;
+
+    ASSERT_TRUE(ring.try_push(in));
+
+    Padded out;
+    std::memset(&out, 0, sizeof(out));  // destination starts zeroed, unlike `in`
+    ASSERT_TRUE(ring.try_pop(out));
+
+    EXPECT_EQ(std::memcmp(&in, &out, sizeof(Padded)), 0)
+        << "ring did not propagate padding bytes exactly";
 }
 
 TEST(SpscRing, CrossThreadProducerConsumerPreservesOrderAndCount) {

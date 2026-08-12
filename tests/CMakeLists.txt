@@ -17,8 +17,24 @@ add_executable(unit_tests
   hot_path_guard_test.cpp
   ladder_test.cpp
   book_test.cpp
+  golden_test.cpp
 )
+target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools)
+target_compile_definitions(unit_tests PRIVATE OME_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(unit_tests PRIVATE engine hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)
+
+# --- oracle_tests: differential property test against the naive reference
+# engine (CLAUDE.md testing doctrine item 2). A separate target from
+# unit_tests: its runtime profile (10M ops x 3 seeds) is nothing like the
+# millisecond-scale unit suite, and CLAUDE.md's own target list ("engine,
+# unit_tests, oracle_tests, ...") already names it as distinct.
+add_executable(oracle_tests
+  oracle/oracle_test.cpp
+)
+target_include_directories(oracle_tests PRIVATE oracle support)
+target_link_libraries(oracle_tests PRIVATE engine Threads::Threads GTest::gtest GTest::gtest_main)
+
+gtest_discover_tests(oracle_tests)

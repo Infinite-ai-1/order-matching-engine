@@ -44,4 +44,5 @@ FetchContent_MakeAvailable(googletest)
 find_package(Threads REQUIRED)
 
 enable_testing()
+add_subdirectory(tools)
 add_subdirectory(tests)

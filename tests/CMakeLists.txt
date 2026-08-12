@@ -9,6 +9,11 @@ target_include_directories(hotpath_guard PUBLIC support)
 target_link_libraries(hotpath_guard PUBLIC ome_warnings)
 target_compile_features(hotpath_guard PUBLIC cxx_std_20)
 
+# Scratch directory for runtime_test.cpp's journal output files (build
+# tree, not source tree -- these are test artifacts, not checked-in data).
+set(OME_RUNTIME_SCRATCH_DIR "${CMAKE_CURRENT_BINARY_DIR}/runtime_scratch")
+file(MAKE_DIRECTORY "${OME_RUNTIME_SCRATCH_DIR}")
+
 add_executable(unit_tests
   fixed_test.cpp
   types_test.cpp
@@ -18,10 +23,15 @@ add_executable(unit_tests
   ladder_test.cpp
   book_test.cpp
   golden_test.cpp
+  runtime_test.cpp
+  platform_test.cpp
 )
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools)
-target_compile_definitions(unit_tests PRIVATE OME_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
-target_link_libraries(unit_tests PRIVATE engine hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
+target_compile_definitions(unit_tests PRIVATE
+  OME_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+  OME_RUNTIME_SCRATCH_DIR="${OME_RUNTIME_SCRATCH_DIR}"
+)
+target_link_libraries(unit_tests PRIVATE engine runtime hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

@@ -1,0 +1,351 @@
+#include "book.hpp"
+
+#include <algorithm>
+#include <cassert>
+
+namespace ome {
+
+OrderBook::OrderBook(std::uint32_t pool_capacity, EventRing& events, Ticks band_base,
+                      Ticks tick_size)
+    : bid_storage_(std::make_unique<PriceLevel[]>(BAND_TICKS)),
+      ask_storage_(std::make_unique<PriceLevel[]>(BAND_TICKS)),
+      pool_(pool_capacity),
+      events_(&events),
+      band_base_(band_base),
+      tick_size_(tick_size) {
+    bid_.levels = bid_storage_.get();
+    bid_.band_base = band_base_;
+    ask_.levels = ask_storage_.get();
+    ask_.band_base = band_base_;
+}
+
+void OrderBook::on_msg(const InboundMsg& m) noexcept {
+    switch (m.op) {
+        case Op::New:     on_new(m);     return;
+        case Op::Cancel:  on_cancel(m);  return;
+        case Op::Replace: on_replace(m); return;
+    }
+}
+
+void OrderBook::on_new(const InboundMsg& m) noexcept {
+    process_new(m.price, m.qty, m.side, m.type, m.account, m.client_ref, kNoReplace);
+}
+
+void OrderBook::on_cancel(const InboundMsg& m) noexcept {
+    if (!pool_.is_live(m.target_id)) [[unlikely]] {
+        emit(Ev::Reject, m.side, Reason::UnknownOrder, m.account, m.target_id, m.client_ref, 0, 0);
+        return;
+    }
+    const std::uint32_t slot = static_cast<std::uint32_t>(m.target_id);
+    Order& o = pool_.at(slot);
+    const Side side_kind = o.side;
+    const Ticks px = o.price;
+    const Lots remaining = o.qty_open;
+    const std::uint32_t account = o.account;
+
+    BookSide& side = (side_kind == Side::Bid) ? bid_ : ask_;
+    const std::uint32_t idx = level_index(side, px);
+    PriceLevel& lvl = side.levels[idx];
+
+    unlink_free(lvl, slot);
+    drain_check(side, side_kind, idx, lvl);
+    emit(Ev::CancelOk, side_kind, Reason::None, account, m.target_id, m.client_ref, px, remaining);
+}
+
+void OrderBook::on_replace(const InboundMsg& m) noexcept {
+    if (!pool_.is_live(m.target_id)) [[unlikely]] {
+        emit(Ev::Reject, m.side, Reason::UnknownOrder, m.account, m.target_id, m.client_ref, 0, 0);
+        return;
+    }
+    const std::uint32_t slot = static_cast<std::uint32_t>(m.target_id);
+    Order& o = pool_.at(slot);
+    const Side side_kind = o.side;
+    const OrdType type = o.type;
+    const std::uint32_t account = o.account;
+    const Ticks old_price = o.price;
+    const Lots old_total = o.qty_total;
+    const Lots old_open = o.qty_open;
+    const Lots filled = old_total - old_open;
+
+    // Validate the NEW (price, qty) before touching anything: a malformed
+    // replace must reject cleanly, leaving the original order live and
+    // untouched, not destroy it and then fail to create the replacement.
+    const Reason bad = validate(m.price, m.qty, type);
+    if (bad != Reason::None) [[unlikely]] {
+        emit(Ev::Reject, side_kind, bad, account, m.target_id, m.client_ref, m.price, m.qty);
+        return;
+    }
+
+    const bool price_changes = (m.price != old_price);
+    const bool qty_increases = (m.qty > old_total);
+
+    if (!price_changes && !qty_increases) {
+        // Qty decrease (or unchanged): in place, priority kept, same ID.
+        if (m.qty < filled) [[unlikely]] {
+            emit(Ev::Reject, side_kind, Reason::BadQty, account, m.target_id, m.client_ref, old_price,
+                 m.qty);
+            return;
+        }
+        const Lots new_open = m.qty - filled;
+        BookSide& side = (side_kind == Side::Bid) ? bid_ : ask_;
+        const std::uint32_t idx = level_index(side, old_price);
+        PriceLevel& lvl = side.levels[idx];
+        lvl.total_qty = fixed::sub_qty(lvl.total_qty, old_open);
+        lvl.total_qty = fixed::add_qty(lvl.total_qty, new_open);
+        o.qty_open = new_open;
+        o.qty_total = m.qty;
+        emit(Ev::Ack, side_kind, Reason::None, account, m.target_id, m.client_ref, old_price, m.qty);
+        return;
+    }
+
+    // Qty increase or price change: atomic cancel + new, fresh ID/priority.
+    BookSide& side = (side_kind == Side::Bid) ? bid_ : ask_;
+    const std::uint32_t idx = level_index(side, old_price);
+    PriceLevel& lvl = side.levels[idx];
+    unlink_free(lvl, slot);
+    drain_check(side, side_kind, idx, lvl);
+    emit(Ev::CancelOk, side_kind, Reason::ReplacedAway, account, m.target_id, m.client_ref, old_price,
+         old_open);
+
+    process_new(m.price, m.qty, side_kind, type, account, m.client_ref, m.target_id);
+}
+
+void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type,
+                             std::uint32_t account, std::uint64_t client_ref,
+                             std::uint64_t replaced_from) noexcept {
+    const Reason bad = validate(price, qty_total, type);
+    if (bad != Reason::None) [[unlikely]] {
+        emit(Ev::Reject, side, bad, account, client_ref, replaced_from, price, qty_total);
+        return;
+    }
+
+    const std::uint32_t slot = pool_.alloc();
+    if (slot == NIL) [[unlikely]] {
+        emit(Ev::Reject, side, Reason::Capacity, account, client_ref, replaced_from, price, qty_total);
+        return;
+    }
+
+    Order& taker = pool_.at(slot);
+    const std::uint64_t taker_id = taker.id;  // pool seeds id = {gen|slot} at alloc/free time
+    taker.price = price;
+    taker.qty_total = qty_total;
+    taker.qty_open = qty_total;
+    taker.next = NIL;
+    taker.prev = NIL;
+    taker.account = account;
+    taker.side = side;
+    taker.type = type;
+    taker.flags = 1;  // bit0 = live
+
+    BookSide& contra = (side == Side::Bid) ? ask_ : bid_;
+    const Side contra_kind = (side == Side::Bid) ? Side::Ask : Side::Bid;
+
+    // 1. Cross while marketable (BLUEPRINT.md 2.4).
+    while (taker.qty_open > 0 && contra.best != NIL) {
+        const Ticks best_px = level_price(contra, contra.best);
+        const bool marketable =
+            (type == OrdType::Market) || (side == Side::Bid ? best_px <= price : best_px >= price);
+        if (!marketable) [[likely]] break;
+
+        const std::uint32_t lvl_idx = contra.best;
+        PriceLevel& lvl = contra.levels[lvl_idx];
+        std::uint32_t cur = lvl.head;
+        while (taker.qty_open > 0 && cur != NIL) {
+            Order& mk = pool_.at(cur);
+
+            if (mk.account == account) [[unlikely]] {  // STP: CLAUDE.md E3
+                cur = stp_resolve(contra_kind, side, lvl, cur, taker.qty_open, taker_id);
+                continue;
+            }
+
+            const Lots fill = std::min(taker.qty_open, mk.qty_open);
+            emit(Ev::Trade, side, Reason::None, account, taker_id, mk.id, best_px, fill);
+            mk.qty_open = fixed::sub_qty(mk.qty_open, fill);
+            taker.qty_open = fixed::sub_qty(taker.qty_open, fill);
+            lvl.total_qty = fixed::sub_qty(lvl.total_qty, fill);
+
+            if (mk.qty_open == 0) {
+                const std::uint32_t nx = mk.next;
+                unlink_free(lvl, cur);
+                cur = nx;
+            }
+        }
+        drain_check(contra, contra_kind, lvl_idx, lvl);
+    }
+
+    const std::uint64_t ack_id_b = (replaced_from == kNoReplace) ? client_ref : replaced_from;
+
+    // 2. Rest residual (limit) or expire it (market == IOC, E2/E8).
+    if (taker.qty_open > 0) {
+        if (type == OrdType::Limit) {
+            BookSide& own = (side == Side::Bid) ? bid_ : ask_;
+            const std::uint32_t idx = level_index(own, price);
+            rest(slot, own, side, idx);
+        } else {
+            emit(Ev::Expired, side, Reason::Expired, account, taker_id, client_ref, price,
+                 taker.qty_open);
+            pool_.free(slot);
+        }
+    } else {
+        // Fully filled: never rested, free the slot now.
+        pool_.free(slot);
+    }
+
+    emit(Ev::Ack, side, Reason::None, account, taker_id, ack_id_b, price, qty_total);
+}
+
+void OrderBook::rest(std::uint32_t slot, BookSide& side, Side side_kind, std::uint32_t idx) noexcept {
+    PriceLevel& lvl = side.levels[idx];
+    Order& o = pool_.at(slot);
+    const bool was_empty = (lvl.count == 0);
+    o.next = NIL;
+    if (was_empty) {
+        // A never-touched level's tail is zero-initialized, not NIL -- must
+        // not be read as a real predecessor slot.
+        o.prev = NIL;
+        lvl.head = slot;
+    } else {
+        o.prev = lvl.tail;
+        pool_.at(lvl.tail).next = slot;
+    }
+    lvl.tail = slot;
+    lvl.count += 1;
+    lvl.total_qty = fixed::add_qty(lvl.total_qty, o.qty_open);
+
+    if (was_empty) {
+        bm_set(side, idx);
+        if (side.best == NIL || price_better(side_kind, idx, side.best)) side.best = idx;
+    }
+}
+
+void OrderBook::unlink_free(PriceLevel& lvl, std::uint32_t slot) noexcept {
+    Order& o = pool_.at(slot);
+    lvl.total_qty = fixed::sub_qty(lvl.total_qty, o.qty_open);
+    if (o.prev != NIL) pool_.at(o.prev).next = o.next; else lvl.head = o.next;
+    if (o.next != NIL) pool_.at(o.next).prev = o.prev; else lvl.tail = o.prev;
+    lvl.count -= 1;
+    pool_.free(slot);
+}
+
+void OrderBook::drain_check(BookSide& side, Side kind, std::uint32_t idx, PriceLevel& lvl) noexcept {
+    if (lvl.count == 0) {
+        bm_clear(side, idx);
+        if (side.best == idx) side.best = bm_next(side, kind);
+    }
+}
+
+std::uint32_t OrderBook::stp_resolve(Side maker_kind, Side taker_kind, PriceLevel& lvl,
+                                      std::uint32_t mk_slot, Lots& qty,
+                                      std::uint64_t taker_id) noexcept {
+    Order& mk = pool_.at(mk_slot);
+    const std::uint32_t account = mk.account;  // == taker's account, by the STP trigger
+    const std::uint64_t mk_id = mk.id;
+    const Ticks px = mk.price;
+    const StpPolicy policy = stp_policy_of(account);
+
+    switch (policy) {
+        case StpPolicy::CancelNewest: {
+            // Cancel the entire incoming (taker) remainder; maker untouched.
+            emit(Ev::CancelOk, taker_kind, Reason::StpCancelNewest, account, taker_id, mk_id, px, qty);
+            qty = 0;
+            return NIL;
+        }
+        case StpPolicy::CancelOldest: {
+            // Cancel the resting maker; continue matching against the next one.
+            const std::uint32_t nx = mk.next;
+            emit(Ev::CancelOk, maker_kind, Reason::StpCancelOldest, account, mk_id, taker_id, px,
+                 mk.qty_open);
+            unlink_free(lvl, mk_slot);
+            return nx;
+        }
+        case StpPolicy::CancelBoth: {
+            emit(Ev::CancelOk, maker_kind, Reason::StpCancelBoth, account, mk_id, taker_id, px,
+                 mk.qty_open);
+            unlink_free(lvl, mk_slot);
+            emit(Ev::CancelOk, taker_kind, Reason::StpCancelBoth, account, taker_id, mk_id, px, qty);
+            qty = 0;
+            return NIL;
+        }
+        case StpPolicy::DecrementAndCancel: {
+            if (mk.qty_open > qty) {
+                // Maker (larger) decremented by the taker's (smaller) qty;
+                // taker's remainder is fully canceled.
+                lvl.total_qty = fixed::sub_qty(lvl.total_qty, qty);
+                mk.qty_open = fixed::sub_qty(mk.qty_open, qty);
+                emit(Ev::CancelOk, taker_kind, Reason::StpDecrementCancel, account, taker_id, mk_id, px,
+                     qty);
+                qty = 0;
+                return NIL;
+            }
+            if (mk.qty_open < qty) {
+                // Maker (smaller) fully canceled; taker's remainder is
+                // decremented by the maker's qty and keeps matching.
+                const std::uint32_t nx = mk.next;
+                const Lots mk_qty = mk.qty_open;
+                emit(Ev::CancelOk, maker_kind, Reason::StpDecrementCancel, account, mk_id, taker_id, px,
+                     mk_qty);
+                unlink_free(lvl, mk_slot);
+                qty = fixed::sub_qty(qty, mk_qty);
+                return nx;
+            }
+            // Equal: both fully canceled.
+            emit(Ev::CancelOk, maker_kind, Reason::StpDecrementCancel, account, mk_id, taker_id, px,
+                 mk.qty_open);
+            unlink_free(lvl, mk_slot);
+            emit(Ev::CancelOk, taker_kind, Reason::StpDecrementCancel, account, taker_id, mk_id, px,
+                 qty);
+            qty = 0;
+            return NIL;
+        }
+    }
+    return NIL;  // unreachable
+}
+
+Reason OrderBook::validate(Ticks price, Lots qty, OrdType type) const noexcept {
+    if (qty <= 0) [[unlikely]] return Reason::BadQty;
+    if (type == OrdType::Market) return Reason::None;  // no limit price to check
+    if (!fixed::in_band(price, band_base_, BAND_TICKS)) [[unlikely]] return Reason::OutOfBand;
+    if (!fixed::tick_aligned(price, band_base_, tick_size_)) [[unlikely]] return Reason::NotTickAligned;
+    return Reason::None;
+}
+
+void OrderBook::emit(Ev kind, Side side, Reason reason, std::uint32_t account, std::uint64_t id_a,
+                      std::uint64_t id_b, Ticks price, Lots qty) noexcept {
+    EngineEvent ev{};
+    ev.seq = next_seq_++;
+    ev.kind = kind;
+    ev.side = side;
+    ev.reason = static_cast<std::uint8_t>(reason);
+    ev._r0 = 0;
+    ev.account = account;
+    ev.id_a = id_a;
+    ev.id_b = id_b;
+    ev.price = price;
+    ev.qty = qty;
+    ev.ts_match = 0;  // TSC stamping arrives with the M4 bench harness (BLUEPRINT.md 3.1)
+    [[maybe_unused]] const bool pushed = events_->try_push(ev);
+    assert(pushed && "event ring overflow -- size EventRing larger for this workload");
+}
+
+void OrderBook::set_stp_policy(std::uint32_t account, StpPolicy policy) noexcept {
+    assert(account < kMaxAccounts);
+    if (account < kMaxAccounts) stp_policy_[account] = policy;
+}
+
+std::optional<Ticks> OrderBook::best_price(Side s) const noexcept {
+    const BookSide& side = (s == Side::Bid) ? bid_ : ask_;
+    if (side.best == NIL) return std::nullopt;
+    return level_price(side, side.best);
+}
+
+const PriceLevel& OrderBook::level_at(Side s, Ticks price) const noexcept {
+    const BookSide& side = (s == Side::Bid) ? bid_ : ask_;
+    return side.levels[level_index(side, price)];
+}
+
+const Order* OrderBook::find(std::uint64_t id) const noexcept {
+    if (!pool_.is_live(id)) return nullptr;
+    return &pool_.at(static_cast<std::uint32_t>(id));
+}
+
+}  // namespace ome

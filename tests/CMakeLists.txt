@@ -15,6 +15,8 @@ add_executable(unit_tests
   pool_test.cpp
   spsc_test.cpp
   hot_path_guard_test.cpp
+  ladder_test.cpp
+  book_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE engine hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
 

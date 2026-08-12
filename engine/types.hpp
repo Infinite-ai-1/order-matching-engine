@@ -83,6 +83,41 @@ static_assert(std::is_trivially_copyable_v<InboundMsg>);
 
 enum class Ev : std::uint8_t { Ack = 0, Reject = 1, Trade = 2, CancelOk = 3, LevelDelta = 4, Expired = 5 };
 
+// --- Self-trade prevention policy (CLAUDE.md E3) -----------------------------
+//
+// Config, per account (OrderBook::set_stp_policy). Trigger is a single
+// predictable compare at fill time: maker.account == taker.account. No policy
+// may ever result in a Trade event between the two.
+enum class StpPolicy : std::uint8_t {
+    CancelNewest       = 0,  // CN (default): cancel the incoming remainder, resting maker untouched
+    CancelOldest        = 1,  // CO: cancel the resting maker, continue matching
+    CancelBoth          = 2,  // CB: cancel both the maker and the incoming remainder
+    DecrementAndCancel  = 3,  // DC: reduce the larger side by the smaller, cancel the smaller
+};
+
+// --- Reason codes (EngineEvent::reason) --------------------------------------
+//
+// "errors are reason codes" (CLAUDE.md hard constraint #2). Meaning is
+// per-Ev-kind: on Reject it's why the message was rejected; on CancelOk/Ack
+// it distinguishes an ordinary user action from an STP-driven or
+// replace-driven one, matching the edge ledger's requirement that STP
+// actions be visible in the reason field.
+enum class Reason : std::uint8_t {
+    None              = 0,  // ordinary Ack / Trade / user-initiated CancelOk
+    UnknownOrder      = 1,  // E5: stale/unknown id on Cancel or Replace
+    Capacity          = 2,  // E7: pool exhausted, New rejected
+    Throttled         = 3,  // E7: ingress ring full (gateway-side; reserved for M3)
+    OutOfBand         = 4,  // E4: price outside [band_base, band_base + BAND_TICKS)
+    NotTickAligned    = 5,  // E4: price not a multiple of tick_size from band_base
+    BadQty            = 6,  // E9: qty <= 0, or a replace whose new total < already-filled qty
+    Expired           = 7,  // E2/E8: market/IOC residual with no marketable liquidity left
+    ReplacedAway      = 8,  // E6: CancelOk emitted as the cancel half of cancel+new replace
+    StpCancelNewest   = 9,  // E3: CN action taken
+    StpCancelOldest   = 10, // E3: CO action taken
+    StpCancelBoth     = 11, // E3: CB action taken
+    StpDecrementCancel = 12,// E3: DC action taken
+};
+
 struct alignas(64) EngineEvent {   // one egress format for both consumers
     std::uint64_t seq;             // canonical sequence, assigned by matcher only
     Ev            kind;

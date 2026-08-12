@@ -16,14 +16,17 @@ target_compile_options(ome_warnings INTERFACE -Wall -Wextra -Werror)
 # Header-only through M1 (types.hpp, fixed.hpp, pool.hpp, spsc.hpp): no I/O,
 # no threads, no allocation after init (CLAUDE.md hard constraint #1).
 #
-# M2 adds compiled sources (book.cpp) and this stops being INTERFACE-only;
-# -fno-exceptions -fno-rtti (hard constraint #2) gets applied to that target
-# specifically at that point, not here -- forcing it on this INTERFACE
-# target would propagate to unit_tests, which needs exceptions for GTest.
-add_library(engine INTERFACE)
-target_include_directories(engine INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/engine)
-target_compile_features(engine INTERFACE cxx_std_20)
-target_link_libraries(engine INTERFACE ome_warnings)
+# M2 adds compiled sources (book.cpp), so this is now a real STATIC library.
+# -fno-exceptions -fno-rtti (hard constraint #2) is PRIVATE to engine's own
+# compilation -- forcing it PUBLIC would propagate to unit_tests, which needs
+# exceptions for GTest. ladder.hpp stays header-only (no new .cpp needed).
+add_library(engine STATIC
+  engine/book.cpp
+)
+target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine)
+target_compile_features(engine PUBLIC cxx_std_20)
+target_link_libraries(engine PUBLIC ome_warnings)
+target_compile_options(engine PRIVATE -fno-exceptions -fno-rtti)
 
 # --- GoogleTest, pinned (CLAUDE.md "Build & toolchain") --------------------
 # Google Benchmark (1.9.x) joins this FetchContent block in M4, when bench/

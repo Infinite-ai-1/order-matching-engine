@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cmake --version)",
+      "Bash(g++ --version)",
+      "Bash(clang++ --version)",
+      "Bash(where cl *)",
+      "Bash(wsl --status)",
+      "PowerShell(wsl.exe --install -d Ubuntu --web-download 2>&1 | Out-String -Width 200)",
+      "Bash(cd *)",
+      "PowerShell(wsl.exe -l -v 2>&1 | Out-String -Width 200)"
+    ]
+  }
+}

@@ -25,13 +25,14 @@ add_executable(unit_tests
   golden_test.cpp
   runtime_test.cpp
   platform_test.cpp
+  md_test.cpp
 )
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools)
 target_compile_definitions(unit_tests PRIVATE
   OME_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
   OME_RUNTIME_SCRATCH_DIR="${OME_RUNTIME_SCRATCH_DIR}"
 )
-target_link_libraries(unit_tests PRIVATE engine runtime hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
+target_link_libraries(unit_tests PRIVATE engine runtime md hotpath_guard Threads::Threads GTest::gtest GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

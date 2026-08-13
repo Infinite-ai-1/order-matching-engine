@@ -116,6 +116,7 @@ enum class Reason : std::uint8_t {
     StpCancelOldest   = 10, // E3: CO action taken
     StpCancelBoth     = 11, // E3: CB action taken
     StpDecrementCancel = 12,// E3: DC action taken
+    DuplicateClientRef = 13,// E5: gateway-side, a New reused a client_ref already seen (M3)
 };
 
 struct alignas(64) EngineEvent {   // one egress format for both consumers

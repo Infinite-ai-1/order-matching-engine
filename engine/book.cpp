@@ -20,16 +20,16 @@ OrderBook::OrderBook(std::uint32_t pool_capacity, EventRing& events, Ticks band_
     ask_.band_base = band_base_;
 }
 
-void OrderBook::on_msg(const InboundMsg& m) noexcept {
+void OrderBook::on_msg(const InboundMsg& m, AckInfo* ack_info) noexcept {
     switch (m.op) {
-        case Op::New:     on_new(m);     return;
-        case Op::Cancel:  on_cancel(m);  return;
-        case Op::Replace: on_replace(m); return;
+        case Op::New:     on_new(m, ack_info);     return;
+        case Op::Cancel:  on_cancel(m);             return;
+        case Op::Replace: on_replace(m, ack_info); return;
     }
 }
 
-void OrderBook::on_new(const InboundMsg& m) noexcept {
-    process_new(m.price, m.qty, m.side, m.type, m.account, m.client_ref, kNoReplace);
+void OrderBook::on_new(const InboundMsg& m, AckInfo* ack_info) noexcept {
+    process_new(m.price, m.qty, m.side, m.type, m.account, m.client_ref, kNoReplace, ack_info);
 }
 
 void OrderBook::on_cancel(const InboundMsg& m) noexcept {
@@ -53,7 +53,7 @@ void OrderBook::on_cancel(const InboundMsg& m) noexcept {
     emit(Ev::CancelOk, side_kind, Reason::None, account, m.target_id, m.client_ref, px, remaining);
 }
 
-void OrderBook::on_replace(const InboundMsg& m) noexcept {
+void OrderBook::on_replace(const InboundMsg& m, AckInfo* ack_info) noexcept {
     if (!pool_.is_live(m.target_id)) [[unlikely]] {
         emit(Ev::Reject, m.side, Reason::UnknownOrder, m.account, m.target_id, m.client_ref, 0, 0);
         return;
@@ -108,12 +108,12 @@ void OrderBook::on_replace(const InboundMsg& m) noexcept {
     emit(Ev::CancelOk, side_kind, Reason::ReplacedAway, account, m.target_id, m.client_ref, old_price,
          old_open);
 
-    process_new(m.price, m.qty, side_kind, type, account, m.client_ref, m.target_id);
+    process_new(m.price, m.qty, side_kind, type, account, m.client_ref, m.target_id, ack_info);
 }
 
 void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type,
                              std::uint32_t account, std::uint64_t client_ref,
-                             std::uint64_t replaced_from) noexcept {
+                             std::uint64_t replaced_from, AckInfo* ack_info) noexcept {
     // id_b is documented as "client_ref echo" (EngineEvent), except when
     // this call is the new-half of a replace, where E6 requires it to
     // carry the old id instead -- every emit in this function (Reject
@@ -134,6 +134,11 @@ void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type
 
     Order& taker = pool_.at(slot);
     const std::uint64_t taker_id = taker.id;  // pool seeds id = {gen|slot} at alloc/free time
+    if (ack_info != nullptr) {
+        ack_info->has_new_id = true;
+        ack_info->client_ref = client_ref;
+        ack_info->engine_id = taker_id;
+    }
     taker.price = price;
     taker.qty_total = qty_total;
     taker.qty_open = qty_total;

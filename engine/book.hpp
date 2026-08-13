@@ -39,6 +39,20 @@ inline constexpr std::uint32_t kMaxAccounts = 4096;
 // can, because OrderPool::alloc() never returns NIL for a live slot.
 inline constexpr std::uint64_t kNoReplace = std::uint64_t{NIL};
 
+// Reports a fresh engine id assigned to a New (or a replace's cancel+new
+// half), keyed by the request's own client_ref -- BLUEPRINT.md [D3]'s
+// gateway-side client_ref->engine_id map (runtime/gateway.hpp) is
+// populated from exactly this, since the matcher is the only thread that
+// ever assigns an id. Left untouched (has_new_id stays false) for every
+// other outcome: a Reject, a replace-in-place (same id, nothing to
+// update), and Cancel. Purely additive/opt-in (default nullptr) so it
+// never affects M2-era call sites.
+struct AckInfo {
+    bool has_new_id = false;
+    std::uint64_t client_ref = 0;
+    std::uint64_t engine_id = 0;
+};
+
 class OrderBook {
 public:
     // band_base/tick_size together with the fixed BAND_TICKS width define
@@ -51,12 +65,13 @@ public:
     OrderBook(const OrderBook&) = delete;
     OrderBook& operator=(const OrderBook&) = delete;
 
-    // BLUEPRINT.md 2.4 matching-loop entry point.
-    void on_msg(const InboundMsg& m) noexcept;
+    // BLUEPRINT.md 2.4 matching-loop entry point. `ack_info`, if non-null,
+    // is populated iff this call assigned a fresh engine id (see AckInfo).
+    void on_msg(const InboundMsg& m, AckInfo* ack_info = nullptr) noexcept;
 
-    void on_new(const InboundMsg& m) noexcept;
+    void on_new(const InboundMsg& m, AckInfo* ack_info = nullptr) noexcept;
     void on_cancel(const InboundMsg& m) noexcept;
-    void on_replace(const InboundMsg& m) noexcept;
+    void on_replace(const InboundMsg& m, AckInfo* ack_info = nullptr) noexcept;
 
     // Cold-path config: STP policy per account (default CancelNewest for
     // every account until overridden). Never called from the hot path.
@@ -92,7 +107,7 @@ private:
     // replaced away (echoed in the Ack's id_b per E6: "ack carries both
     // IDs").
     void process_new(Ticks price, Lots qty_total, Side side, OrdType type, std::uint32_t account,
-                      std::uint64_t client_ref, std::uint64_t replaced_from) noexcept;
+                      std::uint64_t client_ref, std::uint64_t replaced_from, AckInfo* ack_info) noexcept;
 
     // Rests `slot` at the back of level `idx`'s FIFO queue and maintains
     // the bitmap/best (only touched when the level was previously empty).

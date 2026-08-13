@@ -363,12 +363,29 @@ void OrderBook::emit(Ev kind, Side side, Reason reason, std::uint32_t account, s
     // M5 (docs/decisions/003): mirror every non-Reject event onto the MD
     // ring too, so the L3 fanout (md/l3_fanout.hpp) sees the full order
     // lifecycle -- Reject never touched book state, so it carries nothing
-    // an MD subscriber needs. Same `ev` object, no reformatting (BLUEPRINT
+    // an MD subscriber needs. Same fields, no reformatting (BLUEPRINT
     // [D6]/"zero-copy"): this is a second physical SPSC ring, so it is a
     // second 64B write, not a second consumer of the report ring (which
     // would violate the single-consumer SPSC contract).
+    //
+    // The MD copy gets its OWN seq (next_md_seq_), not a reuse of the
+    // report-ring seq just assigned above: whether md_events_ is wired at
+    // all must never perturb the report ring's own seq numbering, which
+    // every checked-in golden-tape hash constant (tests/golden_tapes.hpp)
+    // was derived from with no MD ring in the picture. Two independent
+    // rings, two independent monotonic sequences -- BLUEPRINT.md 2.6 only
+    // requires each egress stream be internally monotonic, not that
+    // different physical rings share one global counter.
+    //
+    // memcpy, not `EngineEvent md_ev = ev;`: a plain struct copy of a
+    // padded alignas(64) type is not guaranteed to propagate every byte on
+    // this toolchain (see project memory: this exact class of bug, twice
+    // already). memcpy first, then overwrite just .seq.
     if (md_events_ != nullptr && kind != Ev::Reject) {
-        [[maybe_unused]] const bool pushed_md = md_events_->try_push(ev);
+        EngineEvent md_ev;
+        std::memcpy(&md_ev, &ev, sizeof(EngineEvent));
+        md_ev.seq = next_md_seq_++;
+        [[maybe_unused]] const bool pushed_md = md_events_->try_push(md_ev);
         assert(pushed_md && "MD event ring overflow -- size the MD ring larger for this workload");
     }
 }
@@ -377,7 +394,7 @@ void OrderBook::emit_level_delta(Side side, Ticks price, Lots new_total_qty) noe
     if (md_events_ == nullptr) return;
     EngineEvent ev;
     std::memset(&ev, 0, sizeof(ev));
-    ev.seq = next_seq_++;
+    ev.seq = next_md_seq_++;  // MD ring's own private sequence; see emit()'s comment
     ev.kind = Ev::LevelDelta;
     ev.side = side;
     ev.reason = static_cast<std::uint8_t>(Reason::None);

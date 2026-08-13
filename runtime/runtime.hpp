@@ -23,6 +23,7 @@
 #include "gateway.hpp"
 #include "journal.hpp"
 #include "matcher_loop.hpp"
+#include "publisher.hpp"  // md::Publisher -- BLUEPRINT.md 2.1's core-4 MD Publisher thread
 #include "rings.hpp"
 
 namespace ome::runtime {
@@ -36,6 +37,7 @@ struct RuntimeConfig {
     std::vector<std::string> gateway_inbound_journal_paths;     // optional; empty entry disables that gateway's
     int matcher_core = -1;                                      // -1 = don't pin
     int journal_core = -1;
+    int md_core = -1;                                           // -1 = don't pin
 };
 
 class Runtime {
@@ -67,17 +69,26 @@ public:
     // directly (invariant checks, etc.) after shutdown().
     const OrderBook& book() const { return *book_; }
 
+    // Read-only access to the MD publisher -- its shadow ladder should
+    // equal book() after every message has drained through both (M5 DoD,
+    // exercised end-to-end here rather than only via the synchronous
+    // poll_once() path tests/md_test.cpp uses).
+    const ome::md::Publisher& publisher() const { return *publisher_; }
+
 private:
     RuntimeConfig config_;
     std::unique_ptr<EventRing> events_;
+    std::unique_ptr<EventRing> md_events_;
     std::vector<std::unique_ptr<IngressRing>> ingress_rings_;
     std::vector<std::unique_ptr<AckRing>> ack_rings_;
     std::vector<std::unique_ptr<Gateway>> gateways_;
     std::unique_ptr<OrderBook> book_;
     std::unique_ptr<MatcherLoop> matcher_;
     std::unique_ptr<JournalWriter> journal_;
+    std::unique_ptr<ome::md::Publisher> publisher_;
     std::thread matcher_thread_;
     std::thread journal_thread_;
+    std::thread md_thread_;
     bool started_ = false;
     bool stopped_ = false;
 };

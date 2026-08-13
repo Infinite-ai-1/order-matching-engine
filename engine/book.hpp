@@ -176,6 +176,11 @@ private:
     Ticks band_base_;
     Ticks tick_size_;
     std::uint64_t next_seq_ = 1;
+    // Independent of next_seq_ so wiring/unwiring md_events_ never changes
+    // the report ring's own seq numbering (which every checked-in golden-
+    // tape hash constant is derived from) -- see the comment on emit()'s
+    // MD-mirroring block in book.cpp for why this had to be split out.
+    std::uint64_t next_md_seq_ = 1;
     std::array<StpPolicy, kMaxAccounts> stp_policy_{};  // value-initialized: all CancelNewest (=0)
 };
 

@@ -90,7 +90,7 @@ void CheckGoldenTapeThroughRuntime(const std::string& name) {
 
     std::vector<EngineEvent> journaled;
     ASSERT_TRUE(ome::tools::read_tape(journal_path, journaled)) << "failed to read " << journal_path;
-    const std::uint64_t hash = ome::tools::fnv1a_tape(journaled);
+    const std::uint64_t hash = ome::tools::fnv1a_event_tape(journaled);
     EXPECT_EQ(hash, ExpectedHashFor(name))
         << name << ": runtime-replayed event tape (" << journaled.size()
         << " events) diverged from the direct single-threaded replay (golden_test.cpp)";

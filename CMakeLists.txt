@@ -28,9 +28,7 @@ target_compile_features(engine PUBLIC cxx_std_20)
 target_link_libraries(engine PUBLIC ome_warnings)
 target_compile_options(engine PRIVATE -fno-exceptions -fno-rtti)
 
-# --- GoogleTest, pinned (CLAUDE.md "Build & toolchain") --------------------
-# Google Benchmark (1.9.x) joins this FetchContent block in M4, when bench/
-# first has a target to consume it.
+# --- GoogleTest + Google Benchmark, pinned (CLAUDE.md "Build & toolchain") -
 include(FetchContent)
 FetchContent_Declare(
   googletest
@@ -41,9 +39,28 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+FetchContent_Declare(
+  benchmark
+  GIT_REPOSITORY https://github.com/google/benchmark.git
+  GIT_TAG        v1.9.1
+)
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_DOWNLOAD_DEPENDENCIES OFF CACHE BOOL "" FORCE)
+# Benchmark's own CMakeLists.txt applies its own -Werror by default (not
+# ours -- like GoogleTest above, its warnings aren't ours to gate the
+# build on). Disabled here because it trips on a genuine upstream
+# incompatibility between benchmark v1.9.1's Windows sysinfo.cc and this
+# compiler (-Werror=switch on an unhandled CacheUnknown enumerator), not
+# anything in our own code.
+set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(benchmark)
+
 find_package(Threads REQUIRED)
 
 enable_testing()
 add_subdirectory(tools)
 add_subdirectory(runtime)
+add_subdirectory(bench)
 add_subdirectory(tests)

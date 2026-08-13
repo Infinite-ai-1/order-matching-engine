@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "status": "PENDING",
+  "note": "No verified baseline exists yet. Every number below is null. This repo's only development environment so far is native Windows/MinGW (WSL unavailable -- BIOS virtualization disabled; see docs/decisions/001 and docs/decisions/002), which cannot produce a BLUEPRINT.md 2.1/3.4-topology-verified measurement: no isolcpus/nohz_full/rcu_nocbs isolation, no cpufreq governor control, no hugepage/mlockall bring-up, no invariant-TSC verification path that matches Linux's constant_tsc/nonstop_tsc semantics. tools/perfrun.sh refuses to write a fingerprint claiming verified:true anywhere but a real Linux perf runner, and ci/latency_gate.sh refuses to gate against this file while status is PENDING -- it skips loudly (see its own output) rather than comparing against nulls or silently passing. The first PR that runs tools/perfrun.sh on a real, verified Linux perf runner should replace this whole file's contents (status -> VERIFIED, fill in every field below, add fingerprint metadata) in the same PR that produced the numbers, per CLAUDE.md's latency-gate policy: 'improvements update the baseline in the same PR that caused them.'",
+  "protocol": {
+    "topology": "BLUEPRINT.md 2.1: gateway pinned to an isolated core, matcher pinned to a separate isolated core with its SMT sibling offline; tools/perfrun.sh defaults to gateway=core2, matcher=core3",
+    "tolerance_pct": 10,
+    "produced_by": null,
+    "fingerprint": null
+  },
+  "op_classes": {
+    "add_passive":      { "p50_ns": null, "p99_ns": null, "source": "micro_bench (BM_AddPassive), repetition-level proxy -- see tools/perfrun.sh" },
+    "cancel":            { "p50_ns": null, "p99_ns": null, "source": "micro_bench (BM_CancelRandom), repetition-level proxy" },
+    "cross_1lvl":        { "p50_ns": null, "p99_ns": null, "source": "micro_bench (BM_Cross1Level), repetition-level proxy" },
+    "sweep_3lvl":        { "p50_ns": null, "p99_ns": null, "source": "micro_bench (BM_AggressiveSweep3Levels), repetition-level proxy" },
+    "e2e_add_heavy":     { "p50_ns": null, "p99_ns": null, "source": "replay_bench --mix=add-heavy, corrected (Coordinated-Omission-adjusted) distribution" },
+    "e2e_cancel_heavy":  { "p50_ns": null, "p99_ns": null, "source": "replay_bench --mix=cancel-heavy, corrected distribution" },
+    "e2e_cross_heavy":   { "p50_ns": null, "p99_ns": null, "source": "replay_bench --mix=cross-heavy, corrected distribution" }
+  }
+}

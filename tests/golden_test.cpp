@@ -58,7 +58,7 @@ void CheckGoldenTape(const std::string& name) {
     ASSERT_TRUE(ome::tools::read_tape(path, tape)) << "failed to read " << path;
 
     const std::vector<EngineEvent> events = Replay(tape);
-    const std::uint64_t hash = ome::tools::fnv1a_tape(events);
+    const std::uint64_t hash = ome::tools::fnv1a_event_tape(events);
     EXPECT_EQ(hash, ExpectedHashFor(name))
         << name << ": event tape hash mismatch (" << events.size() << " events) -- run `tapetool diff "
         << path << " <expected_events.tape>` for a turn-by-turn explanation";

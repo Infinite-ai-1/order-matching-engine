@@ -10,7 +10,9 @@
 // This is tooling (tools/, tests/), not engine/: ordinary file I/O and the
 // full standard library are fair game here.
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <type_traits>
@@ -37,6 +39,36 @@ template <typename T>
 std::uint64_t fnv1a_tape(const std::vector<T>& records) noexcept {
     static_assert(std::is_trivially_copyable_v<T>, "tape records must be trivially copyable");
     return fnv1a(records.data(), records.size() * sizeof(T));
+}
+
+// EngineEvent::ts_match is a real TSC stamp as of M4 (engine/tsc.hpp),
+// which by design varies run to run -- unlike `seq` (deterministic:
+// 1, 2, 3... assigned by the matcher in processing order for a given
+// inbound tape, every run). CLAUDE.md hard constraint #5's "byte-
+// identical event tape" guarantee is about the DECISION content of the
+// tape (kind/side/reason/account/ids/price/qty/seq), not its
+// instrumentation -- exactly the same "ts_accept never influences
+// matching, and isn't part of what determinism promises" discipline
+// BLUEPRINT.md 1.2 already states for Order::ts_accept.
+//
+// This deliberately never lets an EngineEvent pass through an implicit
+// struct-level copy (pass-by-value / return-by-value / operator=): a
+// plain field write followed by such a copy has empirically NOT reliably
+// propagated through this toolchain before (see project memory,
+// "spsc_padding_determinism_bug" -- a struct with trailing padding, this
+// same one, whose copy-assignment silently dropped a written field
+// depending on the calling context). Operating on raw bytes with memcpy
+// into the buffer and memset at a computed offset sidesteps that
+// class of bug entirely rather than risking a repeat of it here.
+inline std::uint64_t fnv1a_event_tape(const std::vector<ome::EngineEvent>& events) {
+    static_assert(sizeof(ome::EngineEvent) == 64);
+    std::vector<unsigned char> buf(events.size() * sizeof(ome::EngineEvent));
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        unsigned char* dst = buf.data() + i * sizeof(ome::EngineEvent);
+        std::memcpy(dst, &events[i], sizeof(ome::EngineEvent));
+        std::memset(dst + offsetof(ome::EngineEvent, ts_match), 0, sizeof(std::uint64_t));
+    }
+    return fnv1a(buf.data(), buf.size());
 }
 
 template <typename T>

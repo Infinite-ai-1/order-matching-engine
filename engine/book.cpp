@@ -4,6 +4,8 @@
 #include <cassert>
 #include <cstring>
 
+#include "tsc.hpp"
+
 namespace ome {
 
 OrderBook::OrderBook(std::uint32_t pool_capacity, EventRing& events, Ticks band_base,
@@ -340,7 +342,7 @@ void OrderBook::emit(Ev kind, Side side, Reason reason, std::uint32_t account, s
     ev.id_b = id_b;
     ev.price = price;
     ev.qty = qty;
-    ev.ts_match = 0;  // TSC stamping arrives with the M4 bench harness (BLUEPRINT.md 3.1)
+    ev.ts_match = now_tsc();  // instrumentation only (CLAUDE.md hard constraint #3); see engine/tsc.hpp
     [[maybe_unused]] const bool pushed = events_->try_push(ev);
     assert(pushed && "event ring overflow -- size EventRing larger for this workload");
 }

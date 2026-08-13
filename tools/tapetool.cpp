@@ -114,7 +114,7 @@ int CmdReplay(const std::string& in_path, const std::string* out_path) {
         return 1;
     }
     const std::vector<EngineEvent> events = Replay(tape);
-    const std::uint64_t hash = ome::tools::fnv1a_tape(events);
+    const std::uint64_t hash = ome::tools::fnv1a_event_tape(events);
     std::printf("%zu inbound -> %zu events, fnv1a=%016llx\n", tape.size(), events.size(),
                 static_cast<unsigned long long>(hash));
     if (out_path && !ome::tools::write_tape(*out_path, events)) {
@@ -131,7 +131,7 @@ int CmdVerify(const std::string& in_path, const std::string& expected_hex) {
         return 1;
     }
     const std::vector<EngineEvent> events = Replay(tape);
-    const std::uint64_t hash = ome::tools::fnv1a_tape(events);
+    const std::uint64_t hash = ome::tools::fnv1a_event_tape(events);
     const std::uint64_t expected = std::strtoull(expected_hex.c_str(), nullptr, 16);
     if (hash != expected) {
         std::fprintf(stderr, "tapetool: hash mismatch: got %016llx, expected %016llx\n",

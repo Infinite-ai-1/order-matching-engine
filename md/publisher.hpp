@@ -72,6 +72,14 @@ public:
     const Conflator& conflator() const noexcept { return conflator_; }
     const L3Fanout& fanout() const noexcept { return fanout_; }
 
+    // Thread-safe progress counter (mirrors JournalWriter::events_written()):
+    // lets another thread poll "has the MD thread made progress" without a
+    // data race on shadow_'s internal state, which has no synchronization
+    // of its own (single-writer, like OrderBook).
+    std::uint64_t events_processed() const noexcept {
+        return events_processed_.load(std::memory_order_relaxed);
+    }
+
 private:
     void process(const ome::EngineEvent& ev) noexcept;
     void maybe_flush() noexcept;
@@ -84,6 +92,7 @@ private:
     std::uint32_t flush_every_;
     std::uint32_t since_flush_ = 0;
     std::atomic<bool> stop_{false};
+    std::atomic<std::uint64_t> events_processed_{0};
 };
 
 }  // namespace ome::md

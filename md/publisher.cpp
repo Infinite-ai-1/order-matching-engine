@@ -47,6 +47,7 @@ bool Publisher::poll_once() noexcept {
     while (md_events_->try_pop(ev)) {
         any = true;
         process(ev);
+        events_processed_.fetch_add(1, std::memory_order_relaxed);
         if (++since_flush_ >= flush_every_) {
             maybe_flush();
             since_flush_ = 0;

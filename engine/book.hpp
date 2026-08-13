@@ -59,8 +59,15 @@ public:
     // the valid price band for New/Replace (CLAUDE.md E4). pool_capacity
     // sizes the OrderPool (BLUEPRINT.md 1.5); `events` is the egress sink
     // this book emits into, owned by the caller (test fixture / runtime).
+    // `md_events`, if non-null, is a SECOND physical ring (BLUEPRINT.md
+    // 2.1's separate --M-> arrow to the MD Publisher, distinct from --R->'s
+    // report/journal ring) that additionally receives every LevelDelta
+    // (M5; see docs/decisions/003) plus a copy of every non-Reject event.
+    // Default nullptr so every M2-M4 call site is unaffected: no second
+    // ring, no second write, identical cost to before this parameter
+    // existed.
     OrderBook(std::uint32_t pool_capacity, EventRing& events, Ticks band_base = 0,
-              Ticks tick_size = 1);
+              Ticks tick_size = 1, EventRing* md_events = nullptr);
 
     OrderBook(const OrderBook&) = delete;
     OrderBook& operator=(const OrderBook&) = delete;
@@ -144,6 +151,17 @@ private:
     void emit(Ev kind, Side side, Reason reason, std::uint32_t account, std::uint64_t id_a,
               std::uint64_t id_b, Ticks price, Lots qty) noexcept;
 
+    // M5: pushes an Ev::LevelDelta{side, price, new_total_qty} onto
+    // md_events_ only (never events_ -- LevelDelta has no report/journal
+    // consumer). A no-op (single null check) when md_events_ isn't wired,
+    // so every M2-M4-era mutation call site pays nothing extra unless MD
+    // is actually configured. `side`/`price` are always derivable from the
+    // Order or BookSide already in hand at each of the four call sites
+    // (rest, the fill loop, unlink_free, stp_resolve's DC branch), so no
+    // level-index-to-price plumbing is needed beyond what those call sites
+    // already have.
+    void emit_level_delta(Side side, Ticks price, Lots new_total_qty) noexcept;
+
     StpPolicy stp_policy_of(std::uint32_t account) const noexcept {
         return account < kMaxAccounts ? stp_policy_[account] : StpPolicy::CancelNewest;
     }
@@ -154,6 +172,7 @@ private:
     BookSide bid_;
     BookSide ask_;
     EventRing* events_;
+    EventRing* md_events_;
     Ticks band_base_;
     Ticks tick_size_;
     std::uint64_t next_seq_ = 1;

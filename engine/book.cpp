@@ -9,11 +9,12 @@
 namespace ome {
 
 OrderBook::OrderBook(std::uint32_t pool_capacity, EventRing& events, Ticks band_base,
-                      Ticks tick_size)
+                      Ticks tick_size, EventRing* md_events)
     : bid_storage_(std::make_unique<PriceLevel[]>(BAND_TICKS)),
       ask_storage_(std::make_unique<PriceLevel[]>(BAND_TICKS)),
       pool_(pool_capacity),
       events_(&events),
+      md_events_(md_events),
       band_base_(band_base),
       tick_size_(tick_size) {
     bid_.levels = bid_storage_.get();
@@ -95,6 +96,7 @@ void OrderBook::on_replace(const InboundMsg& m, AckInfo* ack_info) noexcept {
         PriceLevel& lvl = side.levels[idx];
         lvl.total_qty = fixed::sub_qty(lvl.total_qty, old_open);
         lvl.total_qty = fixed::add_qty(lvl.total_qty, new_open);
+        emit_level_delta(side_kind, old_price, lvl.total_qty);
         o.qty_open = new_open;
         o.qty_total = m.qty;
         emit(Ev::Ack, side_kind, Reason::None, account, m.target_id, m.client_ref, old_price, m.qty);
@@ -177,6 +179,7 @@ void OrderBook::process_new(Ticks price, Lots qty_total, Side side, OrdType type
             mk.qty_open = fixed::sub_qty(mk.qty_open, fill);
             taker.qty_open = fixed::sub_qty(taker.qty_open, fill);
             lvl.total_qty = fixed::sub_qty(lvl.total_qty, fill);
+            emit_level_delta(contra_kind, best_px, lvl.total_qty);
 
             if (mk.qty_open == 0) {
                 const std::uint32_t nx = mk.next;
@@ -223,6 +226,7 @@ void OrderBook::rest(std::uint32_t slot, BookSide& side, Side side_kind, std::ui
     lvl.tail = slot;
     lvl.count += 1;
     lvl.total_qty = fixed::add_qty(lvl.total_qty, o.qty_open);
+    emit_level_delta(side_kind, level_price(side, idx), lvl.total_qty);
 
     if (was_empty) {
         bm_set(side, idx);
@@ -232,7 +236,16 @@ void OrderBook::rest(std::uint32_t slot, BookSide& side, Side side_kind, std::ui
 
 void OrderBook::unlink_free(PriceLevel& lvl, std::uint32_t slot) noexcept {
     Order& o = pool_.at(slot);
-    lvl.total_qty = fixed::sub_qty(lvl.total_qty, o.qty_open);
+    // Skip the subtract-and-emit when qty_open is already 0: that's
+    // exactly the fully-filled-maker path (matching loop zeroes qty_open
+    // right before calling this), where the fill loop's own
+    // emit_level_delta already reported this level's post-fill total --
+    // sub_qty(total, 0) would be a numeric no-op anyway, so this also
+    // avoids a redundant duplicate MD write, not just redundant work.
+    if (o.qty_open != 0) {
+        lvl.total_qty = fixed::sub_qty(lvl.total_qty, o.qty_open);
+        emit_level_delta(o.side, o.price, lvl.total_qty);
+    }
     if (o.prev != NIL) pool_.at(o.prev).next = o.next; else lvl.head = o.next;
     if (o.next != NIL) pool_.at(o.next).prev = o.prev; else lvl.tail = o.prev;
     lvl.count -= 1;
@@ -284,6 +297,7 @@ std::uint32_t OrderBook::stp_resolve(Side maker_kind, Side taker_kind, PriceLeve
                 // taker's remainder is fully canceled.
                 lvl.total_qty = fixed::sub_qty(lvl.total_qty, qty);
                 mk.qty_open = fixed::sub_qty(mk.qty_open, qty);
+                emit_level_delta(maker_kind, px, lvl.total_qty);
                 emit(Ev::CancelOk, taker_kind, Reason::StpDecrementCancel, account, taker_id, mk_id, px,
                      qty);
                 qty = 0;
@@ -345,6 +359,37 @@ void OrderBook::emit(Ev kind, Side side, Reason reason, std::uint32_t account, s
     ev.ts_match = now_tsc();  // instrumentation only (CLAUDE.md hard constraint #3); see engine/tsc.hpp
     [[maybe_unused]] const bool pushed = events_->try_push(ev);
     assert(pushed && "event ring overflow -- size EventRing larger for this workload");
+
+    // M5 (docs/decisions/003): mirror every non-Reject event onto the MD
+    // ring too, so the L3 fanout (md/l3_fanout.hpp) sees the full order
+    // lifecycle -- Reject never touched book state, so it carries nothing
+    // an MD subscriber needs. Same `ev` object, no reformatting (BLUEPRINT
+    // [D6]/"zero-copy"): this is a second physical SPSC ring, so it is a
+    // second 64B write, not a second consumer of the report ring (which
+    // would violate the single-consumer SPSC contract).
+    if (md_events_ != nullptr && kind != Ev::Reject) {
+        [[maybe_unused]] const bool pushed_md = md_events_->try_push(ev);
+        assert(pushed_md && "MD event ring overflow -- size the MD ring larger for this workload");
+    }
+}
+
+void OrderBook::emit_level_delta(Side side, Ticks price, Lots new_total_qty) noexcept {
+    if (md_events_ == nullptr) return;
+    EngineEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.seq = next_seq_++;
+    ev.kind = Ev::LevelDelta;
+    ev.side = side;
+    ev.reason = static_cast<std::uint8_t>(Reason::None);
+    ev._r0 = 0;
+    ev.account = 0;    // book-level event, not order-specific
+    ev.id_a = 0;
+    ev.id_b = 0;
+    ev.price = price;
+    ev.qty = new_total_qty;
+    ev.ts_match = now_tsc();
+    [[maybe_unused]] const bool pushed = md_events_->try_push(ev);
+    assert(pushed && "MD event ring overflow -- size the MD ring larger for this workload");
 }
 
 void OrderBook::set_stp_policy(std::uint32_t account, StpPolicy policy) noexcept {

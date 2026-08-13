@@ -26,6 +26,7 @@ add_executable(unit_tests
   runtime_test.cpp
   platform_test.cpp
   md_test.cpp
+  e2e_test.cpp
 )
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../tools)
 target_compile_definitions(unit_tests PRIVATE
